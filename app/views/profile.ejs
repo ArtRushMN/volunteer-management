@@ -1,0 +1,112 @@
+<%- include('partials/header') %>
+<h1>My profile</h1>
+
+<form class="stack" method="post" action="/profile">
+  <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+  <div>
+    <label for="firstName">First name</label>
+    <input id="firstName" name="firstName" value="<%= currentUser.firstName %>" required>
+    <% if (typeof errors !== 'undefined' && errors.firstName) { %><p class="field-error"><%= errors.firstName %></p><% } %>
+  </div>
+  <div>
+    <label for="lastName">Last name</label>
+    <input id="lastName" name="lastName" value="<%= currentUser.lastName %>" required>
+    <% if (typeof errors !== 'undefined' && errors.lastName) { %><p class="field-error"><%= errors.lastName %></p><% } %>
+  </div>
+  <div>
+    <label for="phone">Phone</label>
+    <input id="phone" name="phone" type="tel" value="<%= currentUser.phone ?? '' %>">
+    <p class="field-note">Changing your number requires confirmation by email before it takes
+      effect. We currently confirm changes through your verified email.</p>
+    <% if (currentUser.pendingPhone) { %>
+      <p class="field-note">Pending: <strong><%= currentUser.pendingPhone %></strong> — confirm it via the link we emailed you.</p>
+    <% } %>
+    <% if (typeof errors !== 'undefined' && errors.phone) { %><p class="field-error"><%= errors.phone %></p><% } %>
+  </div>
+  <div>
+    <label for="interests">Interests <span class="muted">(comma separated)</span></label>
+    <input id="interests" name="interests" value="<%= (profile.interests ?? []).join(', ') %>">
+  </div>
+  <p><button class="btn" type="submit">Save profile</button></p>
+</form>
+
+<h2>Email sign-in</h2>
+<div class="card">
+  <p>Signed in as <strong><%= currentUser.email %></strong>
+     <span class="badge <%= currentUser.emailVerifiedAt ? 'confirmed' : 'pending' %>">
+       <%= currentUser.emailVerifiedAt ? 'verified' : 'unverified' %></span></p>
+  <form class="stack" method="post" action="/profile/email">
+    <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+    <div>
+      <label for="newEmail">Change email address</label>
+      <input id="newEmail" name="email" type="email" placeholder="new@example.com" required>
+      <p class="field-note">We send a confirmation link to the new address; it takes effect only after you confirm.</p>
+    </div>
+    <p><button class="btn secondary" type="submit">Request email change</button></p>
+  </form>
+</div>
+
+<h2>Reminders</h2>
+<div class="card">
+  <form method="post" action="/profile/email-opt-in">
+    <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+    <p>Reminder emails: <span class="badge <%= currentUser.emailOptIn ? 'confirmed' : 'no_show' %>"><%= currentUser.emailOptIn ? 'on' : 'off' %></span></p>
+    <button class="btn secondary small" type="submit"><%= currentUser.emailOptIn ? 'Turn reminders off' : 'Turn reminders on' %></button>
+  </form>
+  <% if (currentUser.smsOptIn !== undefined) { %>
+    <p class="field-note">Text reminders: <strong><%= currentUser.smsOptIn ? 'on' : 'off' %></strong>.
+       Text STOP to our number to opt out at any time.</p>
+  <% } %>
+</div>
+
+<h2>Availability</h2>
+<div class="card">
+  <% if (!availability.length) { %><p class="muted">No availability windows yet.</p><% } %>
+  <ul>
+    <% for (const a of availability) { %>
+      <li><%= ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][a.weekday] %> <%= a.startTime %>–<%= a.endTime %> America/Chicago
+        <form class="inline" method="post" action="/profile/availability/delete">
+          <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+          <input type="hidden" name="availId" value="<%= a.availId %>">
+          <button class="btn small secondary" type="submit">Remove</button>
+        </form>
+      </li>
+    <% } %>
+  </ul>
+  <form class="stack" method="post" action="/profile/availability">
+    <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+    <div>
+      <label for="weekday">Weekday</label>
+      <select id="weekday" name="weekday">
+        <% ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].forEach((d, i) => { %>
+          <option value="<%= i %>"><%= d %></option>
+        <% }) %>
+      </select>
+    </div>
+    <div>
+      <label for="startTime">From</label>
+      <input id="startTime" name="startTime" type="time" value="09:00" required>
+    </div>
+    <div>
+      <label for="endTime">Until</label>
+      <input id="endTime" name="endTime" type="time" value="12:00" required>
+    </div>
+    <p><button class="btn secondary" type="submit">Add window</button></p>
+  </form>
+</div>
+
+<h2>Data &amp; privacy</h2>
+<div class="card">
+  <p><a class="btn secondary small" href="/my-data.json">Download my data (JSON)</a></p>
+  <form class="stack" method="post" action="/my-data/anonymize">
+    <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+    <p class="field-note">Anonymizing removes your name, email, and phone from our records.
+       Your volunteer <em>hours</em> remain in historical totals for grant reports. This cannot be undone.</p>
+    <div>
+      <label for="confirmAnon">Type ANONYMIZE to confirm</label>
+      <input id="confirmAnon" name="confirm" autocomplete="off">
+    </div>
+    <p><button class="btn danger" type="submit">Anonymize my record</button></p>
+  </form>
+</div>
+<%- include('partials/footer') %>

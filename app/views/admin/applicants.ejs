@@ -1,0 +1,41 @@
+<%- include('../partials/header') %>
+<h1>Volunteer applicants</h1>
+<p class="muted">Applicants can be approved once they have confirmed their email address.</p>
+
+<% if (!applicants.length) { %>
+  <div class="card"><p>No pending applications right now.</p></div>
+<% } %>
+
+<% for (const p of applicants) { %>
+  <div class="card">
+    <h2><%= p.firstName %> <%= p.lastName %></h2>
+    <p class="muted"><%= p.email %> · <%= p.phone ?? 'no phone' %></p>
+    <p class="muted">Applied <%= fmtDateTime(p.createdAt) %><% if (p.source) { %> · source: <%= p.source %><% } %></p>
+    <% if (p.interestsText) { %><p><%= p.interestsText %></p><% } %>
+    <p>
+      <span class="badge <%= p.emailVerifiedAt ? 'confirmed' : 'pending' %>">
+        email <%= p.emailVerifiedAt ? 'confirmed' : 'awaiting confirmation' %></span>
+      <% if (p.smsOptIn) { %><span class="badge">wants text reminders</span><% } %>
+    </p>
+    <div class="btn-row">
+      <form class="inline" method="post" action="/admin/applicants/<%= p.personId %>/approve">
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <button class="btn" type="submit" <%= p.emailVerifiedAt ? '' : 'disabled' %>>Approve</button>
+      </form>
+      <form class="inline" method="post" action="/admin/applicants/<%= p.personId %>/defer">
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <button class="btn secondary" type="submit">Defer</button>
+      </form>
+      <details>
+        <summary style="cursor:pointer; color:var(--err-ink); font-weight:600">Reject…</summary>
+        <form class="stack" method="post" action="/admin/applicants/<%= p.personId %>/reject">
+          <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+          <label for="reason-<%= p.personId %>">Reason <span class="muted">(shared with the applicant)</span></label>
+          <textarea id="reason-<%= p.personId %>" name="reason" rows="2" placeholder="We don't have a good fit for your interests right now."></textarea>
+          <button class="btn danger" type="submit">Reject</button>
+        </form>
+      </details>
+    </div>
+  </div>
+<% } %>
+<%- include('../partials/footer') %>

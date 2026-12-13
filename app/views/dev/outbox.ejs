@@ -1,0 +1,26 @@
+<%- include('../partials/header') %>
+<h1>Dev outbox</h1>
+<p class="muted">Local-only view of the stub email provider. In production these go to SES.</p>
+
+<h2>Delivered (stub)</h2>
+<% if (!mail.length) { %><p class="muted">Nothing sent yet.</p><% } %>
+<% for (const m of mail) { %>
+  <div class="card">
+    <h2>To: <%= m.to %></h2>
+    <p class="muted"><%= m.sentAt %> · <%= m.subject %></p>
+    <pre class="email"><%= m.text %></pre>
+  </div>
+<% } %>
+
+<h2>Outbox table</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th scope="col">dedupeKey</th><th scope="col">purpose</th><th scope="col">status</th><th scope="col">to</th></tr></thead>
+  <tbody>
+    <% for (const o of outbox) { %>
+      <tr><td class="mono"><%= o.dedupeKey %></td><td><%= o.purpose %></td><td><%= o.status %></td><td class="muted"><%= o.to %></td></tr>
+    <% } %>
+  </tbody>
+</table>
+</div>
+<%- include('../partials/footer') %>

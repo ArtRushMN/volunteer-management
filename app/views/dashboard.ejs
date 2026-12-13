@@ -1,0 +1,66 @@
+<%- include('partials/header') %>
+<h1>My dashboard</h1>
+
+<% if (currentUser.status === 'pending') { %>
+  <p class="notice">Your application is awaiting coordinator approval. You can browse events
+     but cannot sign up yet.</p>
+<% } else if (currentUser.status === 'paused') { %>
+  <p class="notice">Your volunteer record is paused. Contact a coordinator to resume.</p>
+<% } %>
+
+<div class="grid-2">
+  <div class="card stat">
+    <p class="hour-figure"><%= quarterHours %></p>
+    <p class="muted">hours this quarter</p>
+  </div>
+  <div class="card stat">
+    <p class="hour-figure"><%= Math.round(pastHours * 100) / 100 %></p>
+    <p class="muted">total hours logged</p>
+  </div>
+</div>
+
+<h2>Upcoming shifts</h2>
+<% if (!upcoming.length) { %>
+  <div class="card"><p>Nothing coming up. <a href="/events">Browse events</a> to find your next shift.</p></div>
+<% } %>
+<% for (const s of upcoming) { %>
+  <% const e = events.get(s.eventId); const sh = shifts.get(s.shiftId); %>
+  <div class="card">
+    <h3><%= e ? e.title : 'Event' %> <span class="badge <%= s.status %>"><%= s.status %></span></h3>
+    <p class="muted"><%= sh ? sh.title : '' %> · <%= fmtDateTime(s.shiftStartAt) %></p>
+    <form method="post" action="/events/<%= s.eventId %>/cancel">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <input type="hidden" name="shiftId" value="<%= s.shiftId %>">
+      <button class="btn secondary small" type="submit">Cancel</button>
+    </form>
+  </div>
+<% } %>
+
+<h2>Past shifts</h2>
+<% if (!past.length) { %>
+  <p class="muted">No past shifts yet.</p>
+<% } %>
+<div class="table-wrap">
+<table>
+  <thead><tr><th scope="col">Event</th><th scope="col">Shift</th><th scope="col">Date</th><th scope="col">Hours</th><th scope="col">Status</th></tr></thead>
+  <tbody>
+    <% for (const s of past.slice(0, 20)) { %>
+      <% const e = events.get(s.eventId); const sh = shifts.get(s.shiftId); %>
+      <tr>
+        <td><%= e ? e.title : '—' %></td>
+        <td><%= sh ? sh.title : '—' %></td>
+        <td><%= fmtDateTime(s.shiftStartAt) %></td>
+        <td><%= s.actualHours ?? '—' %></td>
+        <td><span class="badge <%= s.status %>"><%= s.status %></span></td>
+      </tr>
+    <% } %>
+  </tbody>
+</table>
+</div>
+
+<h2>Account</h2>
+<div class="card">
+  <p><a class="btn secondary small" href="/profile">Edit my profile</a></p>
+  <p class="field-note">Want a copy of everything we store? <a href="/my-data.json">Download my data (JSON)</a>.</p>
+</div>
+<%- include('partials/footer') %>

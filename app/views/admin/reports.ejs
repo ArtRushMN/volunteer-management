@@ -1,0 +1,63 @@
+<%- include('../partials/header') %>
+<h1>Hours report</h1>
+<form class="stack" method="get" action="/admin/reports">
+  <div class="btn-row">
+    <div>
+      <label for="from">From period</label>
+      <input id="from" name="from" value="<%= fromPeriod %>" placeholder="2026-Q1 or 2026-01">
+    </div>
+    <div>
+      <label for="to">To period</label>
+      <input id="to" name="to" value="<%= toPeriod %>" placeholder="2026-Q1">
+    </div>
+    <div>
+      <label for="groupBy">Show</label>
+      <select id="groupBy" name="groupBy">
+        <option value="person" <%= groupBy === 'person' ? 'selected' : '' %>>volunteers</option>
+        <option value="event" <%= groupBy === 'event' ? 'selected' : '' %>>events</option>
+      </select>
+    </div>
+    <div>
+      <label for="detail">Grouping</label>
+      <select id="detail" name="detail">
+        <option value="none" <%= detail === 'none' ? 'selected' : '' %>>totals only</option>
+        <option value="month" <%= detail === 'month' ? 'selected' : '' %>>by month</option>
+        <option value="quarter" <%= detail === 'quarter' ? 'selected' : '' %>>by quarter</option>
+        <option value="year" <%= detail === 'year' ? 'selected' : '' %>>by year</option>
+      </select>
+    </div>
+    <button class="btn" type="submit">Run report</button>
+  </div>
+</form>
+
+<p class="btn-row">
+  <a class="btn secondary small" href="/admin/reports/hours.csv?from=<%= fromPeriod %>&amp;to=<%= toPeriod %>">Download CSV</a>
+  <a class="btn secondary small" href="/admin/exports/signups.csv">All signups (CSV)</a>
+</p>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th scope="col"><%= groupBy === 'event' ? 'Event' : 'Volunteer' %></th><% if (detail !== 'none') { %><th scope="col">Period</th><% } %><th scope="col">Hours</th></tr></thead>
+  <tbody>
+    <% for (const row of report.rows) { %>
+      <tr>
+        <td><%= row.label %></td>
+        <% if (detail !== 'none') { %><td class="mono"><%= row.period %></td><% } %>
+        <td><%= row.hours %></td>
+      </tr>
+    <% } %>
+    <% if (!report.rows.length) { %><tr><td colspan="3" class="muted">No hours recorded in that range.</td></tr><% } %>
+  </tbody>
+</table>
+</div>
+
+<h2>Rollups</h2>
+<div class="card">
+  <p class="muted">Hours are precomputed at check-in/check-out. If you suspect a rollup bug,
+     rebuild them from the raw signup records.</p>
+  <form method="post" action="/admin/rollups/rebuild">
+    <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+    <button class="btn secondary" type="submit">Rebuild hour rollups</button>
+  </form>
+</div>
+<%- include('../partials/footer') %>

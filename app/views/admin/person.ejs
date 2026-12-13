@@ -1,0 +1,89 @@
+<%- include('../partials/header') %>
+<h1><%= person.firstName %> <%= person.lastName %></h1>
+<p>
+  <span class="badge <%= person.status %>"><%= person.status %></span>
+  <span class="badge"><%= person.role %></span>
+</p>
+<p class="muted">
+  <%= person.email ?? 'no email' %> · <%= person.pendingPhone ? 'new phone awaiting confirmation: ' + person.pendingPhone : (person.phone ?? 'no phone') %>
+  · text reminders <%= person.smsOptIn ? 'on' : 'off' %>
+</p>
+<% if (person.emailInvalid) { %><p class="flash error">This email has bounced or been flagged invalid.</p><% } %>
+
+<h2>Change role &amp; status</h2>
+<div class="card">
+  <div class="btn-row">
+    <form class="inline" method="post" action="/admin/people/<%= person.personId %>/role">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <label for="role">Role</label>
+      <select id="role" name="role">
+        <% for (const r of ['volunteer','coordinator','admin']) { %>
+          <option value="<%= r %>" <%= person.role === r ? 'selected' : '' %>><%= r %></option>
+        <% } %>
+      </select>
+      <button class="btn secondary small" type="submit">Save role</button>
+    </form>
+    <form class="inline" method="post" action="/admin/people/<%= person.personId %>/status">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <label for="status">Status</label>
+      <select id="status" name="status">
+        <% for (const s of ['active','paused','inactive','blocked']) { %>
+          <option value="<%= s %>" <%= person.status === s ? 'selected' : '' %>><%= s %></option>
+        <% } %>
+      </select>
+      <button class="btn secondary small" type="submit">Save status</button>
+    </form>
+  </div>
+</div>
+
+<h2>Sessions &amp; safety</h2>
+<div class="card">
+  <form class="inline" method="post" action="/admin/people/<%= person.personId %>/sign-out">
+    <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+    <button class="btn secondary" type="submit">Force sign-out of all devices</button>
+  </form>
+</div>
+
+<h2>Data &amp; privacy</h2>
+<div class="card">
+  <p><a class="btn secondary small" href="/admin/people/<%= person.personId %>/export">Full data export (JSON)</a></p>
+  <form class="stack" method="post" action="/admin/people/<%= person.personId %>/anonymize">
+    <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+    <p class="field-note">Anonymize (the supported deletion path): removes all personal details;
+       hour totals stay for historical grant reports.</p>
+    <label for="confirm">Type ANONYMIZE to confirm</label>
+    <input id="confirm" name="confirm" autocomplete="off">
+    <button class="btn danger" type="submit">Anonymize record</button>
+  </form>
+</div>
+
+<% if (profile) { %>
+  <h2>Profile</h2>
+  <p class="muted">Interests: <%= (profile.interests ?? []).join(', ') || '—' %></p>
+<% } %>
+
+<h2>Signups</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th scope="col">Shift start</th><th scope="col">Status</th><th scope="col">Scheduled</th><th scope="col">Actual</th></tr></thead>
+  <tbody>
+    <% for (const s of signups.slice(0, 50)) { %>
+      <tr>
+        <td><%= fmtDateTime(s.shiftStartAt) %></td>
+        <td><span class="badge <%= s.status %>"><%= s.status %></span></td>
+        <td><%= s.scheduledHours ?? '—' %></td>
+        <td><%= s.actualHours ?? '—' %></td>
+      </tr>
+    <% } %>
+    <% if (!signups.length) { %><tr><td colspan="4" class="muted">No signups.</td></tr><% } %>
+  </tbody>
+</table>
+</div>
+
+<% if (notes && notes.length) { %>
+  <h2>Private notes</h2>
+  <ul>
+    <% for (const n of notes) { %><li class="muted"><%= fmtDateTime(n.createdAt) %> — <%= n.body %></li><% } %>
+  </ul>
+<% } %>
+<%- include('../partials/footer') %>

@@ -1,0 +1,23 @@
+<%- include('partials/header') %>
+<h1>Sign in</h1>
+<% if (sent) { %>
+  <div class="card">
+    <p class="flash ok">If that address matches an account, a sign-in link is on its way.
+       Check your inbox (and spam) — the link works once and expires in 15 minutes.</p>
+  </div>
+<% } else { %>
+  <% if (error) { %><p class="flash error"><%= error %></p><% } %>
+  <div class="card">
+    <p>No passwords here. We email you a single-use sign-in link.</p>
+    <form class="stack" method="post" action="/signin/send">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <input type="hidden" name="next" value="<%= next %>">
+      <div>
+        <label for="email">Email</label>
+        <input id="email" name="email" type="email" required autocomplete="email">
+      </div>
+      <p><button class="btn" type="submit">Email me a sign-in link</button></p>
+    </form>
+  </div>
+<% } %>
+<%- include('partials/footer') %>

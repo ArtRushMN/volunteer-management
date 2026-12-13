@@ -1,0 +1,1348 @@
+# =============================================================================
+# ArtRush MN Volunteer Management — serverless deployment (ARCHITECTURE.md §4)
+# =============================================================================
+# GSI names/schemas mirror app/store/tables.js — keep in sync
+# =============================================================================
+# MVP shape (§4, §20):
+#   - Two Lambda functions from ONE deployment artifact: `web` (all HTTP,
+#     Express via @vendia/serverless-express) and `jobs` (scheduled work).
+#     API Gateway HTTP API fronts `web` only; `jobs` is invoked exclusively
+#     by EventBridge Scheduler (§4 topology).
+#   - DynamoDB: one table per aggregate (§6), every table PITR-enabled (§12,
+#     NFR-12) and TTL-enabled where rows are ephemeral. Physical table names
+#     are stage-prefixed: `${Stage}-<TableName>`.
+#   - On-demand billing (PAY_PER_REQUEST): §6.2's four-item TransactWriteItems
+#     ceiling and the small read patterns of a single-org MVP mean capacity
+#     mode would be guesswork; §14 flags on-demand reads as a cost watch-item,
+#     bounded instead by the Budgets alarms below (NFR-05: ≤ $25/mo target,
+#     $200/mo ceiling) and LOG_LEVEL/retention hygiene (NFR-20).
+#   - SES for email, SNS SMS channel present but disabled in Phase 1 (§11:
+#     SMS_CHANNEL_ENABLED=false; the Settings-table kill switch overrides at
+#     runtime without redeploy, FR-1104).
+#   - Backups: continuous PITR (35-day window) + scheduled monthly full
+#     export to S3 (§12, NFR-12). RPO ≈ minutes, RTO ≤ 1 h.
+#   - Peak concurrency 50 (NFR-04) — no reserved concurrency, no scaling
+#     theater; 512 MB is ample for this Express bundle.
+#
+# OUT-OF-BAND (NOT in this template) — §10.3 lead-time items the operator
+# must complete outside CloudFormation:
+#   - SES verified domain (SPF/DKIM/DMARC) for ${Domain}: hours of lead time.
+#   - SES production access (leaving the sandbox): days, human review. Without
+#     it email only reaches verified addresses.
+#   - SNS origination ID + A2P 10DLC brand/campaign registration: days–weeks.
+#   - SES bounce/complaint event destination → SNS topic → the /webhooks/ses
+#     subscription wiring is created by the operator in the SES console (see
+#     docs/deployment.md); this template only exposes the route.
+#   - CloudFront + ACM cert + Route53 for ${Domain} (§12 TLS/HSTS) sit in
+#     front of the HTTP API and are managed separately.
+# =============================================================================
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Serverless Express+EJS volunteer-management app: HTTP API -> web Lambda,
+  EventBridge Scheduler -> jobs Lambda, 26 stage-prefixed DynamoDB tables
+  (on-demand, PITR, TTL), SES email, S3 monthly export, CloudWatch alarms,
+  and a $50-target / $200-ceiling budget guardrail. Tables are named
+  ${Stage}-<TableName> as registered in app/store/tables.js.
+
+# -----------------------------------------------------------------------------
+# Parameters
+# -----------------------------------------------------------------------------
+Parameters:
+  Stage:
+    Type: String
+    Default: prod
+    Description: >-
+      Deployment stage. Prefixes every DynamoDB table name (and therefore
+      the IAM wildcard scope) plus Lambda function names and bucket names.
+
+  Domain:
+    Type: String
+    Default: artrushmn.org
+    Description: >-
+      Verified SES identity (domain). The IAM SES policy is scoped to
+      identity/${Domain}; sending also requires the out-of-band SPF/DKIM/DMARC
+      setup noted at the top of this template (§10.3).
+
+  EmailFromAddress:
+    Type: String
+    Default: volunteer@artrushmn.org
+    Description: Value for the app's SES_FROM_ADDRESS env var (§11).
+
+  EmailFromName:
+    Type: String
+    Default: ArtRush MN Volunteers
+    Description: Value for the app's SES_FROM_NAME env var (§11).
+
+  SevEmail:
+    Type: String
+    Default: ops@artrushmn.org
+    Description: >-
+      Severity-alarm email. Subscribed to the alarm SNS topic (the SNS email
+      subscription must be confirmed by the recipient to start delivering).
+
+  CodeS3Bucket:
+    Type: String
+    Description: >-
+      S3 bucket holding the deployment zip built by the deploy script
+      (handler.js + app/ + node_modules, <~5 MB per §4 cold-start note).
+
+  CodeS3Key:
+    Type: String
+    Description: >-
+      Object key of the deployment zip in ${CodeS3Bucket}. The deploy script
+      uploads a fresh versioned object per release and updates this stack.
+
+  CodeSha256:
+    Type: String
+    Default: ''
+    Description: >-
+      Optional sha256 of the deployment zip. CloudFormation's Lambda Code type
+      has no S3CodeSha256 field, so this template cannot pass the checksum to
+      Lambda; it is accepted here for deploy-script bookkeeping only (the
+      deploy script verifies the zip hash before uploading).
+
+# -----------------------------------------------------------------------------
+# Resources
+# -----------------------------------------------------------------------------
+# Jobs event contract: the jobs handler (handler.jobs — see JobsFunction
+# comment) must accept EventBridge Scheduler input of shape
+#   { "job": "dispatch" | "reminders" | "reconciler" | "export" }
+# and treat an unknown/missing job as a full tick, so schedules can be added
+# or removed without breaking in-flight deploys. (The FR-1203 retention sweep
+# is Phase 2 and deliberately unscheduled here.)
+Resources:
+  # ---------------------------------------------------------------------------
+  # DynamoDB — one table per aggregate (§6). Key schemas are copied verbatim
+  # from app/store/tables.js (authoritative). Physical names: ${Stage}-<Name>.
+  #
+  # NOTE (app↔infra wiring): physical names are `${Stage}-<Name>`; the app
+  # uses logical names and applies the DDB_TABLE_PREFIX env var
+  # (Lambda env above) inside app/store/aws.js. Keep the two in sync.
+  #
+  # TTL: expiresAt is a Number attribute on Session/RateLimit/SignInToken/
+  # VerifyToken/Idempotency only (it is never a key attribute, so it appears
+  # in no AttributeDefinitions). DevMail has no TTL. All other attributes
+  # named expiresAt elsewhere are ordinary data.
+  #
+  # GSI projections: KEYS_ONLY everywhere except Outbox.byStatus = ALL — the
+  # dispatcher reads full items (payload) through the GSI.
+  # ---------------------------------------------------------------------------
+
+  PersonTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-Person'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true # AWS-managed KMS key (aws/dynamodb)
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true # §12, NFR-12
+      AttributeDefinitions:
+        - AttributeName: personId
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: lastActiveAt
+          AttributeType: S # ISO-8601 timestamp
+      KeySchema:
+        - AttributeName: personId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: statusLastActive
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: lastActiveAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: KEYS_ONLY
+
+  EmailLookupTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-EmailLookup'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: emailKey
+          AttributeType: S
+      KeySchema:
+        - AttributeName: emailKey
+          KeyType: HASH
+
+  VolunteerProfileTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-VolunteerProfile'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: personId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: personId
+          KeyType: HASH
+
+  AvailabilityTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-Availability'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: personId
+          AttributeType: S
+        - AttributeName: availId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: personId
+          KeyType: HASH
+        - AttributeName: availId
+          KeyType: RANGE
+
+  EventTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-Event'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: eventId
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: startAt
+          AttributeType: S # ISO-8601 timestamp
+      KeySchema:
+        - AttributeName: eventId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: statusStartAt
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: startAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: KEYS_ONLY
+
+  ShiftTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-Shift'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: shiftId
+          AttributeType: S
+        - AttributeName: eventId
+          AttributeType: S
+        - AttributeName: startAt
+          AttributeType: S
+        - AttributeName: upcomingKey
+          AttributeType: S
+      KeySchema:
+        - AttributeName: shiftId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: eventShifts
+          KeySchema:
+            - AttributeName: eventId
+              KeyType: HASH
+            - AttributeName: startAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: KEYS_ONLY
+        - IndexName: upcoming # reminder scans (ARCH §8)
+          KeySchema:
+            - AttributeName: upcomingKey
+              KeyType: HASH
+            - AttributeName: startAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: KEYS_ONLY
+
+  SignupTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-Signup'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: shiftId
+          AttributeType: S
+        - AttributeName: personId
+          AttributeType: S
+        - AttributeName: shiftStartAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: shiftId
+          KeyType: HASH
+        - AttributeName: personId
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: personSignups
+          KeySchema:
+            - AttributeName: personId
+              KeyType: HASH
+            - AttributeName: shiftStartAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: KEYS_ONLY
+
+  SignupEventTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-SignupEvent'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: shiftId
+          AttributeType: S
+        - AttributeName: personEvent
+          AttributeType: S # `${personId}#${timestamp}`
+        - AttributeName: personId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: shiftId
+          KeyType: HASH
+        - AttributeName: personEvent
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: personHistory
+          KeySchema:
+            - AttributeName: personId
+              KeyType: HASH
+            - AttributeName: personEvent
+              KeyType: RANGE
+          Projection:
+            ProjectionType: KEYS_ONLY
+
+  OutboxTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-Outbox'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: dedupeKey
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: dedupeKey
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: byStatus
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL # dispatcher reads full items via the GSI
+
+  MessageLogTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-MessageLog'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: personId
+          AttributeType: S
+        - AttributeName: channelStamp
+          AttributeType: S # `channel#timestamp`
+      KeySchema:
+        - AttributeName: personId
+          KeyType: HASH
+        - AttributeName: channelStamp
+          KeyType: RANGE
+
+  HourTotalsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-HourTotals'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: period
+          AttributeType: S # '2026-Q1' style
+        - AttributeName: subjectId
+          AttributeType: S # 'person:'/'event:' prefixed
+      KeySchema:
+        - AttributeName: period
+          KeyType: HASH
+        - AttributeName: subjectId
+          KeyType: RANGE
+
+  AuditEventTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-AuditEvent'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: auditId
+          AttributeType: S # ULID
+        - AttributeName: actorId
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: auditId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: byActor
+          KeySchema:
+            - AttributeName: actorId
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: KEYS_ONLY
+
+  TagTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-Tag'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: personId
+          AttributeType: S
+        - AttributeName: tagName
+          AttributeType: S
+      KeySchema:
+        - AttributeName: personId
+          KeyType: HASH
+        - AttributeName: tagName
+          KeyType: RANGE
+
+  NoteTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-Note'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: personId
+          AttributeType: S
+        - AttributeName: noteId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: personId
+          KeyType: HASH
+        - AttributeName: noteId
+          KeyType: RANGE
+
+  RateLimitTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-RateLimit'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: expiresAt # Number epoch-seconds; NFR-19, no Redis
+        Enabled: true
+      AttributeDefinitions:
+        - AttributeName: bucketKey
+          AttributeType: S # email/IP/actor
+        - AttributeName: windowKey
+          AttributeType: S
+      KeySchema:
+        - AttributeName: bucketKey
+          KeyType: HASH
+        - AttributeName: windowKey
+          KeyType: RANGE
+
+  SessionTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-Session'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: expiresAt # Number epoch-seconds
+        Enabled: true
+      AttributeDefinitions:
+        - AttributeName: sessionHash
+          AttributeType: S
+        - AttributeName: personId
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: sessionHash
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: personSessions # revoke all sessions for a person (§6)
+          KeySchema:
+            - AttributeName: personId
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: KEYS_ONLY
+
+  IdempotencyTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-Idempotency'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: expiresAt # Number epoch-seconds
+        Enabled: true
+      AttributeDefinitions:
+        - AttributeName: idempotencyKey
+          AttributeType: S
+      KeySchema:
+        - AttributeName: idempotencyKey
+          KeyType: HASH
+
+  SignInTokenTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-SignInToken'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: expiresAt # Number epoch-seconds; ≤15-min tokens (§6)
+        Enabled: true
+      AttributeDefinitions:
+        - AttributeName: tokenHash
+          AttributeType: S
+      KeySchema:
+        - AttributeName: tokenHash
+          KeyType: HASH
+
+  VerifyTokenTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-VerifyToken'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: expiresAt # Number epoch-seconds
+        Enabled: true
+      AttributeDefinitions:
+        - AttributeName: tokenHash
+          AttributeType: S
+      KeySchema:
+        - AttributeName: tokenHash
+          KeyType: HASH
+
+  ScheduleGuardTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-ScheduleGuard'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: personId
+          AttributeType: S
+        - AttributeName: kind
+          AttributeType: S
+      KeySchema:
+        - AttributeName: personId
+          KeyType: HASH
+        - AttributeName: kind
+          KeyType: RANGE
+
+  SettingsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-Settings'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: key
+          AttributeType: S
+      KeySchema:
+        - AttributeName: key
+          KeyType: HASH
+
+  TemplateTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-Template'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: templateId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: templateId
+          KeyType: HASH
+
+  # Phase 3 schema seam (§5, §16): tables exist, no UI until Phase 3.
+  ConsentGrantTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-ConsentGrant'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: personId
+          AttributeType: S
+        - AttributeName: purpose
+          AttributeType: S
+      KeySchema:
+        - AttributeName: personId
+          KeyType: HASH
+        - AttributeName: purpose
+          KeyType: RANGE
+
+  BackgroundCheckTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-BackgroundCheck'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: personId
+          AttributeType: S
+        - AttributeName: checkId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: personId
+          KeyType: HASH
+        - AttributeName: checkId
+          KeyType: RANGE
+
+  # Dev-only: what stub providers "sent" (rendered at /dev/outbox). No TTL.
+  DevMailTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-DevMail'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+
+  # Dead letters (FR-1104 / admin visibility, FR-905).
+  DeadLetterTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${Stage}-DeadLetter'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: dlqId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: dlqId
+          KeyType: HASH
+
+  # ---------------------------------------------------------------------------
+  # IAM — one execution role per Lambda, least privilege (§12): no dynamodb:*,
+  # no `*` resources, no cross-environment access.
+  #
+  # DynamoDB wildcard scoping: every resource is `table/${Stage}-*` plus its
+  # `index/*`. This is acceptable here because (a) every table in the account
+  # is created by this template family with the ${Stage}-<Name> convention
+  # from app/store/tables.js, (b) this is a single-purpose deployment role
+  # (one app, one stage per account/workspace), and (c) enumerating 26 table
+  # ARNs twice would add no real isolation beyond the stage prefix, only 52
+  # lines of drift-prone template. Revisit if multiple apps share the account.
+  # ---------------------------------------------------------------------------
+
+  WebExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${Stage}-volunteer-web-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess
+      Policies:
+        - PolicyName: dynamodb-stage-scoped
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:BatchWriteItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                  - dynamodb:TransactWriteItems
+                  - dynamodb:UpdateItem
+                  - dynamodb:DescribeTable
+                Resource:
+                  # Stage-prefixed tables + their indexes; see note above.
+                  - !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Stage}-*'
+                  - !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Stage}-*/index/*'
+        - PolicyName: ses-send-domain
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ses:SendEmail
+                Resource: !Sub 'arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/${Domain}'
+        - PolicyName: logs-web-function
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                # FunctionName is set explicitly below, so the log-group ARN
+                # is a static string and the policy needs no function Ref.
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:Describe*
+                Resource:
+                  - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${Stage}-volunteer-web'
+                  - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${Stage}-volunteer-web:*'
+        # NOTE: no ssm:*. All config arrives via Lambda environment variables
+        # (§11); no Parameter Store access is granted.
+
+  JobsExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${Stage}-volunteer-jobs-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess
+      Policies:
+        - PolicyName: dynamodb-stage-scoped
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:BatchWriteItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                  - dynamodb:TransactWriteItems
+                  - dynamodb:UpdateItem
+                  - dynamodb:DescribeTable
+                Resource:
+                  - !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Stage}-*'
+                  - !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Stage}-*/index/*'
+        - PolicyName: ses-send-domain # outbox dispatcher sends via this job
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ses:SendEmail
+                Resource: !Sub 'arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/${Domain}'
+        - PolicyName: s3-export-bucket # jobs-only: monthly full export (§12)
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub 'arn:aws:s3:::${ExportBucket}/*'
+        - PolicyName: logs-jobs-function
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:Describe*
+                Resource:
+                  - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${Stage}-volunteer-jobs'
+                  - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${Stage}-volunteer-jobs:*'
+        # NOTE: Phase 2 SMS (snsSms adapter, §10.1) will need an added
+        # sns:Publish grant on the origination-number/topic ARN. Omitted now
+        # because SMS_CHANNEL_ENABLED defaults false in Phase 1 (§11).
+
+  # ---------------------------------------------------------------------------
+  # Lambda — one artifact, two entrypoints (§4). handler.handler exists;
+  # handler.jobs is ASSUMED to exist (jobs entry exporting the schedules named
+  # in the Resources header comment) — wire it in the same repo/zip.
+  # ---------------------------------------------------------------------------
+
+  WebFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${Stage}-volunteer-web'
+      Description: Express app behind API Gateway HTTP API (server-rendered EJS)
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      Handler: handler.handler
+      Code:
+        S3Bucket: !Ref CodeS3Bucket
+        S3Key: !Ref CodeS3Key
+      Role: !GetAtt WebExecutionRole.Arn
+      MemorySize: 512
+      Timeout: 30
+      TracingConfig:
+        Mode: Active # deploy-spec choice; §14 would make Passive/Off acceptable
+      Environment:
+        Variables:
+          NODE_ENV: production
+          STORE: dynamodb
+          AWS_REGION: !Sub '${AWS::Region}'
+          EMAIL_PROVIDER: ses
+          SES_FROM_ADDRESS: !Ref EmailFromAddress
+          SES_FROM_NAME: !Ref EmailFromName
+          SMS_PROVIDER: sns
+          # Phase 1 default (§11); Settings-table flag flips it without redeploy.
+          SMS_CHANNEL_ENABLED: 'false'
+          LOG_LEVEL: info # CloudWatch cost control (§14, NFR-20 hygiene)
+          TRUST_PROXY: '1' # behind API Gateway/CloudFront (config.js)
+          # config.js reads SECURE_COOKIES (app/lib/config.js); SESSION_COOKIE_SECURE
+          # kept for deploy-doc parity — the app does not read the latter.
+          SECURE_COOKIES: 'true'
+          SESSION_COOKIE_SECURE: 'true'
+          # Tables are named `${Stage}-<LogicalName>`; app uses logical names
+          # and the DynamoDB adapter applies this prefix (app/store/aws.js).
+          DDB_TABLE_PREFIX: !Sub '${Stage}-'
+          EXPORT_BUCKET: !Ref ExportBucket
+
+  JobsFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${Stage}-volunteer-jobs'
+      Description: >-
+        Scheduled jobs (outbox dispatch, reminders, reconciler, monthly
+        export). No HTTP routes; EventBridge only.
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      Handler: handler.jobs # assumes a `jobs` export alongside `handler`
+      Code:
+        S3Bucket: !Ref CodeS3Bucket
+        S3Key: !Ref CodeS3Key
+      Role: !GetAtt JobsExecutionRole.Arn
+      MemorySize: 512
+      Timeout: 300 # monthly full export needs more than 30 s
+      TracingConfig:
+        Mode: Active
+      Environment:
+        Variables:
+          NODE_ENV: production
+          STORE: dynamodb
+          AWS_REGION: !Sub '${AWS::Region}'
+          EMAIL_PROVIDER: ses
+          SES_FROM_ADDRESS: !Ref EmailFromAddress
+          SES_FROM_NAME: !Ref EmailFromName
+          SMS_PROVIDER: sns
+          SMS_CHANNEL_ENABLED: 'false'
+          LOG_LEVEL: info
+          JOB_LAMBDA: '1'
+          DDB_TABLE_PREFIX: !Sub '${Stage}-'
+          EXPORT_BUCKET: !Ref ExportBucket
+          # TRUST_PROXY omitted: jobs never serve HTTP.
+
+  # 30-day CloudWatch retention (§14) so log ingestion can't surprise the bill.
+  WebFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${Stage}-volunteer-web'
+      RetentionInDays: 30
+
+  JobsFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${Stage}-volunteer-jobs'
+      RetentionInDays: 30
+
+  # ---------------------------------------------------------------------------
+  # HTTP layer — plain CloudFormation (no AWS::Serverless::HttpApi SAM
+  # transform): ApiGatewayV2 HTTP API. ALL routes target the WEB function,
+  # including the webhook routes: /webhooks/sms-inbound and /webhooks/ses are
+  # Express routes in the app, NOT jobs. The Jobs function is invoked only by
+  # EventBridge Scheduler below. No CORS config: the app is same-origin forms
+  # and links from the Canva site (§10.2). No authorizer: the app's own
+  # session cookies handle auth (§7.1, §9); Cognito is §9.1 follow-up work.
+  # ---------------------------------------------------------------------------
+
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub '${Stage}-volunteer-http-api'
+      ProtocolType: HTTP
+      # RouteSelectionExpression left default: '$request.method $request.path'.
+
+  HttpApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      AccessLogSettings:
+        DestinationArn: !GetAtt HttpApiAccessLogGroup.Arn
+        # NFR-20 log hygiene: deliberately EXCLUDES cookies and the
+        # Authorization header (session bearer lives in a cookie). Fields
+        # are limited to method, path, status, requestId, source IP, and
+        # integration latency.
+        Format: '{"httpMethod":"$context.httpMethod","path":"$context.path","status":"$context.status","requestId":"$context.requestId","ip":"$context.identity.sourceIp","integrationLatency":"$context.integrationLatency"}'
+
+  HttpApiAccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/v2/httpapis/${Stage}-volunteer-access'
+      RetentionInDays: 30
+
+  WebIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationMethod: POST
+      PayloadFormatVersion: '2.0'
+      IntegrationUri: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${Stage}-volunteer-web'
+
+  # Catch-all: every unmapped method/path (the whole Express surface) goes to web.
+  WebDefaultRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: $default
+      Target: !Sub 'integrations/${WebIntegration}'
+
+  # SNS -> inbound SMS STOP/START/HELP webhook (§8). Dedicated route for clarity;
+  # $default already reaches it. Still the WEB function (Express route).
+  WebhookSmsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /webhooks/sms-inbound
+      Target: !Sub 'integrations/${WebIntegration}'
+
+  # SES bounce/complaint notification webhook (§8). Created by the operator's
+  # SES event-destination wiring, which is out of band (see top of template).
+  # Also the WEB function (Express route).
+  WebhookSesRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /webhooks/ses
+      Target: !Sub 'integrations/${WebIntegration}'
+
+  WebApiInvokePermissionCatchAll:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Sub '${Stage}-volunteer-web'
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*/*'
+
+  WebApiInvokePermissionDefaultRoute:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Sub '${Stage}-volunteer-web'
+      Principal: apigateway.amazonaws.com
+      # The $default route key matches in a different ARN shape than /*/*/*.
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/$default'
+
+  # ---------------------------------------------------------------------------
+  # Schedules (EventBridge Scheduler) -> Jobs Lambda ONLY. Each passes a JSON
+  # input the jobs handler reads as event.job:
+  #   dispatch | reminders | reconciler | export
+  # ---------------------------------------------------------------------------
+
+  SchedulerInvokeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${Stage}-volunteer-scheduler-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: invoke-jobs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt JobsFunction.Arn
+
+  DispatchOutboxSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub '${Stage}-volunteer-dispatch-outbox'
+      Description: Drain the Outbox table (§8 notification pipeline)
+      State: Enabled
+      ScheduleExpression: rate(1 minute)
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      Target:
+        Arn: !GetAtt JobsFunction.Arn
+        RoleArn: !GetAtt SchedulerInvokeRole.Arn
+        Input: '{"job":"dispatch"}'
+
+  RemindersSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub '${Stage}-volunteer-reminders'
+      Description: Reminder scans over the Shift.upcoming GSI (§8)
+      State: Enabled
+      ScheduleExpression: rate(1 hour)
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      Target:
+        Arn: !GetAtt JobsFunction.Arn
+        RoleArn: !GetAtt SchedulerInvokeRole.Arn
+        Input: '{"job":"reminders"}'
+
+  ReconcilerSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub '${Stage}-volunteer-reconciler'
+      Description: >-
+        Repairs commit-vs-audit gaps and other drift (§6.2; 6 h cadence is the
+        deploy-spec default)
+      State: Enabled
+      ScheduleExpression: rate(6 hours)
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      Target:
+        Arn: !GetAtt JobsFunction.Arn
+        RoleArn: !GetAtt SchedulerInvokeRole.Arn
+        Input: '{"job":"reconciler"}'
+
+  MonthlyExportSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub '${Stage}-volunteer-monthly-export'
+      Description: >-
+        Monthly full export of all tables to S3 (NFR-12 backup + NFR-22
+        anti-lock-in artifact; 03:00 UTC on day 1; needs the 300 s jobs
+        timeout). The FR-1203 retention sweep is Phase 2.
+      State: Enabled
+      ScheduleExpression: cron(0 3 1 * ? *)
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      Target:
+        Arn: !GetAtt JobsFunction.Arn
+        RoleArn: !GetAtt SchedulerInvokeRole.Arn
+        Input: '{"job":"export"}'
+
+  DispatchOutboxPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Sub '${Stage}-volunteer-jobs'
+      Principal: scheduler.amazonaws.com
+      SourceArn: !GetAtt DispatchOutboxSchedule.Arn
+
+  RemindersPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Sub '${Stage}-volunteer-jobs'
+      Principal: scheduler.amazonaws.com
+      SourceArn: !GetAtt RemindersSchedule.Arn
+
+  ReconcilerPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Sub '${Stage}-volunteer-jobs'
+      Principal: scheduler.amazonaws.com
+      SourceArn: !GetAtt ReconcilerSchedule.Arn
+
+  MonthlyExportPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Sub '${Stage}-volunteer-jobs'
+      Principal: scheduler.amazonaws.com
+      SourceArn: !GetAtt MonthlyExportSchedule.Arn
+
+  # ---------------------------------------------------------------------------
+  # SES bounce/complaint intake (§8): the SNS topic for SES event destinations
+  # is created and wired to /webhooks/ses by the OPERATOR outside this stack
+  # (SES console -> Configuration Sets -> Event destination -> SNS -> HTTPS
+  # subscription), per §10.3 lead-time items and docs/deployment.md. It is
+  # deliberately NOT a resource or parameter here.
+  # ---------------------------------------------------------------------------
+
+  # ---------------------------------------------------------------------------
+  # S3 — monthly full export target (§12, NFR-12 anti-lock-in artifact §18,
+  # NFR-22). Account-scoped suffix keeps the bucket name globally unique.
+  # ---------------------------------------------------------------------------
+
+  ExportBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${Stage}-volunteer-exports-${AWS::AccountId}'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+
+  # ---------------------------------------------------------------------------
+  # Alarms + budget (§14): Lambda errors/throttles per function. Other §14
+  # alarms (reminder backlog age, DLQ depth, SES bounce rate, SES-sandbox)
+  # need custom metrics or the SES console and are NOT in this template.
+  # ---------------------------------------------------------------------------
+
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${Stage}-volunteer-alarms'
+
+  AlarmEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlarmTopic
+      Protocol: email
+      Endpoint: !Ref SevEmail
+
+  WebErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${Stage}-volunteer-web-errors'
+      AlarmDescription: Web Lambda threw at least 1 error in 5 minutes (§14)
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${Stage}-volunteer-web'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmTopic
+
+  WebThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${Stage}-volunteer-web-throttles'
+      AlarmDescription: Web Lambda throttled at least once in 5 minutes (§14)
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${Stage}-volunteer-web'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmTopic
+
+  JobsErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${Stage}-volunteer-jobs-errors'
+      AlarmDescription: Jobs Lambda threw at least 1 error in 5 minutes (§14)
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${Stage}-volunteer-jobs'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmTopic
+
+  JobsThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${Stage}-volunteer-jobs-throttles'
+      AlarmDescription: Jobs Lambda throttled at least once in 5 minutes (§14)
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${Stage}-volunteer-jobs'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmTopic
+
+  MonthlyCostBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub '${Stage}-volunteer-monthly-cost'
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        # Target budget $50/mo; §12/NFR-05 sets the hard ceiling at $200/mo.
+        # 80% of target ($40) warns early; 200% of target ($100) is the
+        # mid-warning toward the $200 ceiling; watch on-demand reads and logs
+        # first (the two serverless bill surprises named in §14).
+        BudgetLimit:
+          Amount: 50
+          Unit: USD
+      Notifications:
+        - Notification:
+            NotificationType: ALERT
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: SNS
+              Address: !Ref AlarmTopic
+        - Notification:
+            NotificationType: ALERT
+            ComparisonOperator: GREATER_THAN
+            Threshold: 200
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: SNS
+              Address: !Ref AlarmTopic
+
+# -----------------------------------------------------------------------------
+# Outputs
+# -----------------------------------------------------------------------------
+Outputs:
+  WebFunctionName:
+    Description: Name of the web Lambda (all HTTP, including webhooks)
+    Value: !Ref WebFunction # Ref on a Lambda returns its name
+    Export:
+      Name: !Sub '${AWS::StackName}-WebFunctionName'
+
+  WebFunctionArn:
+    Description: ARN of the web Lambda
+    Value: !GetAtt WebFunction.Arn
+
+  JobsFunctionName:
+    Description: Name of the jobs Lambda (EventBridge-invoked only)
+    Value: !Sub '${Stage}-volunteer-jobs'
+
+  JobsFunctionArn:
+    Description: ARN of the jobs Lambda
+    Value: !GetAtt JobsFunction.Arn
+
+  HttpApiId:
+    Description: API Gateway HTTP API id (operator wires CloudFront on top)
+    Value: !Ref HttpApi
+
+  HttpApiInvokeUrl:
+    Description: Default-stage invoke URL (front this with CloudFront + ACM)
+    Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/'
+
+  ExportBucketName:
+    Description: Monthly full-export bucket (§12 recovery/anti-lock-in)
+    Value: !Ref ExportBucket
+
+  AlarmTopicArn:
+    Description: SNS topic receiving Lambda + budget alarms
+    Value: !Ref AlarmTopic

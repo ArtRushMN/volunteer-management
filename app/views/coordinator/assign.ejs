@@ -1,0 +1,36 @@
+<%- include('../partials/header') %>
+<h1>Assign a volunteer</h1>
+<p class="muted"><% if (event) { %><%= event.title %> · <% } %><%= shift.title %> · <%= fmtDateTime(shift.startAt) %> · capacity <%= shift.capacity %></p>
+
+<form method="get" action="/coordinator/shifts/<%= shift.shiftId %>/assign">
+  <label for="q">Search active volunteers by name, email, or phone</label>
+  <div class="btn-row">
+    <input id="q" name="q" value="<%= q %>" placeholder="Jordan, jordan@…, or 651…">
+    <button class="btn" type="submit">Search</button>
+  </div>
+</form>
+
+<% if (q && !people.length) { %><p class="notice">No active volunteers match that search.</p><% } %>
+
+<% for (const p of people) { %>
+  <div class="card">
+    <h3><%= p.firstName %> <%= p.lastName %></h3>
+    <p class="muted"><%= p.email ?? '—' %> · <%= p.phone ?? 'no phone' %> · <span class="badge <%= p.status %>"><%= p.status %></span></p>
+    <form method="post" action="/coordinator/shifts/<%= shift.shiftId %>/assign">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <input type="hidden" name="personId" value="<%= p.personId %>">
+      <div class="btn-row">
+        <button class="btn" type="submit">Assign</button>
+        <label class="checkbox-row" style="margin-left:1rem">
+          <input type="checkbox" name="override" value="on">
+          Override capacity
+        </label>
+      </div>
+      <div>
+        <label for="reason-<%= p.personId %>">Reason for override <span class="muted">(required with override; recorded in the audit log)</span></label>
+        <input id="reason-<%= p.personId %>" name="reason" placeholder="Experienced rigger; needed at the loading dock">
+      </div>
+    </form>
+  </div>
+<% } %>
+<%- include('../partials/footer') %>

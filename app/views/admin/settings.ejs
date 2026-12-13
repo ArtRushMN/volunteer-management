@@ -1,0 +1,26 @@
+<%- include('../partials/header') %>
+<h1>Email settings</h1>
+<div class="card">
+  <p class="muted">Provider credentials (SES keys, SMS number) live in the server's secret store
+     (SSM Parameter Store), never in this app's database — see the settings in your terminal.
+     This page covers the everyday sender identity.</p>
+  <form class="stack" method="post" action="/admin/settings">
+    <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+    <div>
+      <label for="emailFromAddress">From email address</label>
+      <input id="emailFromAddress" name="emailFromAddress" type="email" value="<%= settings.emailFromAddress %>" required>
+      <% if (errors.emailFromAddress) { %><p class="field-error"><%= errors.emailFromAddress %></p><% } %>
+    </div>
+    <div>
+      <label for="emailFromName">From name</label>
+      <input id="emailFromName" name="emailFromName" value="<%= settings.emailFromName %>" required>
+    </div>
+    <div>
+      <label for="appBaseUrl">Public base URL <span class="muted">(for links in emails; blank = use current host)</span></label>
+      <input id="appBaseUrl" name="appBaseUrl" value="<%= settings.appBaseUrl ?? '' %>" placeholder="https://volunteer.artrushmn.org">
+    </div>
+    <p><button class="btn" type="submit">Save</button></p>
+  </form>
+</div>
+<p class="muted">Need to flip a whole channel off? <a href="/admin/flags">Feature flags</a>.</p>
+<%- include('../partials/footer') %>

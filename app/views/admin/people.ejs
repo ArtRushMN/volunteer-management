@@ -1,0 +1,40 @@
+<%- include('../partials/header') %>
+<h1>People</h1>
+<form method="get" action="/admin/people" class="btn-row">
+  <label for="q">Search</label>
+  <input id="q" name="q" value="<%= q %>" placeholder="name, email, phone">
+  <label for="status">Status</label>
+  <select id="status" name="status">
+    <option value="">any</option>
+    <% for (const s of ['pending','active','paused','inactive','blocked']) { %>
+      <option value="<%= s %>" <%= statusFilter === s ? 'selected' : '' %>><%= s %></option>
+    <% } %>
+  </select>
+  <label for="role">Role</label>
+  <select id="role" name="role">
+    <option value="">any</option>
+    <% for (const s of ['volunteer','coordinator','admin']) { %>
+      <option value="<%= s %>" <%= roleFilter === s ? 'selected' : '' %>><%= s %></option>
+    <% } %>
+  </select>
+  <button class="btn" type="submit">Filter</button>
+</form>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Status</th><th scope="col">Role</th><th scope="col">Joined</th></tr></thead>
+  <tbody>
+    <% for (const p of people) { %>
+      <tr>
+        <td><a href="/admin/people/<%= p.personId %>"><%= p.firstName %> <%= p.lastName %></a></td>
+        <td class="muted"><%= p.email ?? '—' %></td>
+        <td><span class="badge <%= p.status %>"><%= p.status %></span></td>
+        <td><%= p.role %></td>
+        <td class="muted"><%= (p.createdAt ?? '').slice(0, 10) %></td>
+      </tr>
+    <% } %>
+  </tbody>
+</table>
+</div>
+<p class="muted"><a href="/admin/exports/volunteers.csv">Export volunteers (CSV)</a></p>
+<%- include('../partials/footer') %>

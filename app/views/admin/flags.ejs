@@ -1,0 +1,24 @@
+<%- include('../partials/header') %>
+<h1>Feature flags</h1>
+<p>Toggle channels and jobs <strong>without redeploying</strong> (FR-1104). Changes take effect
+   on the next decision — the app reads flags live.</p>
+
+<%
+  const meta = {
+    EMAIL_CHANNEL_ENABLED: { label: 'Email channel', desc: 'Off = no email leaves the system. Queued sends are dropped, not held. The kill switch for incidents.' },
+    SMS_CHANNEL_ENABLED: { label: 'SMS channel', desc: 'Phase 1 ships disabled. Turn on only after A2P 10DLC registration completes.' },
+    REMINDERS_ENABLED: { label: 'Reminder job', desc: 'Off = the 48 h / 2 h reminder scans are skipped. Transactional email still goes out.' },
+  };
+%>
+<% for (const [name, on] of Object.entries(flags)) { %>
+  <div class="card">
+    <h2><%= meta[name] ? meta[name].label : name %> <span class="badge <%= on ? 'confirmed' : 'no_show' %>"><%= on ? 'ENABLED' : 'DISABLED' %></span></h2>
+    <p class="muted"><code><%= name %></code> — <%= meta[name] ? meta[name].desc : '' %></p>
+    <form method="post" action="/admin/flags/<%= name %>">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <input type="hidden" name="enabled" value="<%= on ? 'false' : 'true' %>">
+      <button class="btn <%= on ? 'danger' : '' %>" type="submit"><%= on ? 'Disable' : 'Enable' %></button>
+    </form>
+  </div>
+<% } %>
+<%- include('../partials/footer') %>

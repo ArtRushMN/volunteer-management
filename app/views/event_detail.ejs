@@ -1,0 +1,47 @@
+<%- include('partials/header') %>
+<h1><%= event.title %></h1>
+<p class="muted">
+  <%= fmtDateTime(event.startAt) %><% if (event.endAt) { %> – <%= fmtDateTime(event.endAt) %><% } %>
+  <% if (event.location) { %> · <%= event.location %><% } %>
+</p>
+<% if (event.description) { %><p><%= event.description %></p><% } %>
+
+<h2>Shifts</h2>
+<% if (!shifts.length) { %>
+  <div class="card"><p>No shifts have been posted for this event yet.</p></div>
+<% } %>
+
+<% for (const s of shifts) { %>
+  <% const mine = mySignups.get(s.shiftId); %>
+  <div class="card">
+    <h3><%= s.title %> <span class="muted">· <%= hoursBetween(s.startAt, s.endAt) %> hrs</span></h3>
+    <p class="muted"><%= fmtDateTime(s.startAt) %></p>
+    <p><span class="badge"><%= s.confirmedCount ?? 0 %> / <%= s.capacity %> filled</span>
+       <% if (s.notes) { %> <span class="muted"><%= s.notes %></span><% } %></p>
+
+    <% if (!currentUser) { %>
+      <p><a class="btn" href="/signin?next=<%= encodeURIComponent('/events/' + event.eventId) %>">Sign in to sign up</a></p>
+    <% } else if (mine && mine.status === 'confirmed') { %>
+      <p><span class="badge confirmed">You are confirmed ✓</span></p>
+      <form class="inline" method="post" action="/events/<%= event.eventId %>/cancel">
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <input type="hidden" name="shiftId" value="<%= s.shiftId %>">
+        <button class="btn secondary small" type="submit">Cancel my spot</button>
+      </form>
+    <% } else if (mine && mine.status === 'waitlisted') { %>
+      <p><span class="badge waitlisted">On the waitlist</span></p>
+      <form class="inline" method="post" action="/events/<%= event.eventId %>/cancel">
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <input type="hidden" name="shiftId" value="<%= s.shiftId %>">
+        <button class="btn secondary small" type="submit">Leave waitlist</button>
+      </form>
+    <% } else { %>
+      <form method="post" action="/events/<%= event.eventId %>/signup">
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <input type="hidden" name="shiftId" value="<%= s.shiftId %>">
+        <button class="btn" type="submit">Sign up</button>
+      </form>
+    <% } %>
+  </div>
+<% } %>
+<%- include('partials/footer') %>

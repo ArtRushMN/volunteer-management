@@ -1,0 +1,46 @@
+<%- include('partials/header') %>
+<h1>Become a Volunteer</h1>
+<p>Three quick fields and one checkbox. A coordinator reviews every application personally.</p>
+
+<form class="stack" method="post" action="/volunteer/apply" novalidate>
+  <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+
+  <div>
+    <label for="firstName">First name</label>
+    <input id="firstName" name="firstName" value="<%= form.firstName ?? '' %>" required autocomplete="given-name">
+    <% if (errors.firstName) { %><p class="field-error"><%= errors.firstName %></p><% } %>
+  </div>
+  <div>
+    <label for="lastName">Last name</label>
+    <input id="lastName" name="lastName" value="<%= form.lastName ?? '' %>" required autocomplete="family-name">
+    <% if (errors.lastName) { %><p class="field-error"><%= errors.lastName %></p><% } %>
+  </div>
+  <div>
+    <label for="email">Email</label>
+    <input id="email" name="email" type="email" value="<%= form.email ?? '' %>" required autocomplete="email">
+    <% if (errors.email) { %><p class="field-error"><%= errors.email %></p><% } %>
+  </div>
+  <div>
+    <label for="phone">Phone <span class="muted">(optional)</span></label>
+    <input id="phone" name="phone" type="tel" value="<%= form.phone ?? '' %>" autocomplete="tel">
+    <% if (errors.phone) { %><p class="field-error"><%= errors.phone %></p><% } %>
+  </div>
+  <div>
+    <label for="interests">What kinds of activities interest you? <span class="muted">(optional)</span></label>
+    <textarea id="interests" name="interests" rows="3" placeholder="Set up, greeting people, teardown, kids' crafts, anything!"><%= form.interests ?? '' %></textarea>
+  </div>
+
+  <fieldset>
+    <legend>Text message reminders</legend>
+    <div class="checkbox-row">
+      <input type="checkbox" id="smsOptIn" name="smsOptIn">
+      <label for="smsOptIn">I agree to receive reminder text messages about my volunteer shifts
+        from ArtRush MN at the number above. Msg frequency varies; msg and data rates may apply.
+        Reply STOP to unsubscribe or HELP for help.</label>
+    </div>
+    <p class="field-note">This box is unchecked on purpose (FR-103): your consent is yours to give.</p>
+  </fieldset>
+
+  <p><button class="btn" type="submit">Submit application</button></p>
+</form>
+<%- include('partials/footer') %>

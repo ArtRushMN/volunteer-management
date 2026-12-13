@@ -1,0 +1,19 @@
+<%- include('partials/header') %>
+<h1>Email verification</h1>
+<div class="card">
+  <% if (result.ok && result.kind === 'verify_email') { %>
+    <p class="flash ok">Email confirmed! A coordinator will review your application and follow
+       up with next steps. You can sign in once your application is approved.</p>
+  <% } else if (result.ok && result.kind === 'email_change') { %>
+    <p class="flash ok">Your new email address is confirmed and is now your sign-in email.</p>
+  <% } else if (result.ok && result.kind === 'phone_change') { %>
+    <p class="flash ok">Your new phone number is confirmed and saved.</p>
+  <% } else if (result.error === 'expired') { %>
+    <p class="flash error">That confirmation link has expired. Submit the volunteer form (or
+       request an email change) again to get a fresh one.</p>
+  <% } else { %>
+    <p class="flash error">That confirmation link is not valid. Please try again from a fresh
+       email, or contact us.</p>
+  <% } %>
+</div>
+<%- include('partials/footer') %>

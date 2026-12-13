@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><%= title %> · ArtRush MN</title>
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <a class="brand" href="/">ArtRush MN</a>
+    <nav aria-label="Main">
+      <a href="/events" <% if (currentPath.startsWith('/events')) { %>aria-current="page"<% } %>>Events</a>
+      <a href="/volunteer/apply">Volunteer</a>
+      <% if (currentUser) { %>
+        <a href="/dashboard" <% if (currentPath.startsWith('/dashboard') || currentPath.startsWith('/profile')) { %>aria-current="page"<% } %>>My dashboard</a>
+      <% } %>
+      <% if (currentUser && (currentUser.role === 'coordinator' || currentUser.role === 'admin')) { %>
+        <a href="/coordinator/events" <% if (currentPath.startsWith('/coordinator')) { %>aria-current="page"<% } %>>Events&nbsp;(staff)</a>
+      <% } %>
+      <% if (currentUser && currentUser.role === 'admin') { %>
+        <a href="/admin/applicants" <% if (currentPath.startsWith('/admin')) { %>aria-current="page"<% } %>>Admin</a>
+      <% } else if (currentUser && currentUser.role === 'coordinator') { %>
+        <a href="/admin/applicants" <% if (currentPath.startsWith('/admin')) { %>aria-current="page"<% } %>>Applicants</a>
+      <% } %>
+      <% if (!currentUser) { %>
+        <a href="/signin">Sign in</a>
+      <% } %>
+    </nav>
+  </header>
+  <main id="main">
+    <% if (typeof flash !== 'undefined' && flash) { %>
+      <p class="flash <%= flash.kind === 'error' ? 'error' : 'ok' %>" role="status"><%= flash.message %></p>
+    <% } %>

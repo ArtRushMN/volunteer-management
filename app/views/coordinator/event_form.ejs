@@ -1,0 +1,38 @@
+<%- include('../partials/header') %>
+<h1><%= event ? 'Edit event' : 'New event' %></h1>
+<form class="stack" method="post" action="<%= event ? '/coordinator/events/' + event.eventId : '/coordinator/events' %>">
+  <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+  <div>
+    <label for="title">Title</label>
+    <input id="title" name="title" value="<%= event?.title ?? '' %>" required>
+    <% if (errors.title) { %><p class="field-error"><%= errors.title %></p><% } %>
+  </div>
+  <div>
+    <label for="description">Description <span class="muted">(optional)</span></label>
+    <textarea id="description" name="description" rows="4"><%= event?.description ?? '' %></textarea>
+  </div>
+  <div>
+    <label for="location">Location <span class="muted">(optional)</span></label>
+    <input id="location" name="location" value="<%= event?.location ?? '' %>">
+  </div>
+  <div>
+    <label for="startAt">Starts (America/Chicago)</label>
+    <input id="startAt" name="startAt" type="datetime-local" value="<%= toLocalInput(event?.startAt) %>" required>
+    <% if (errors.startAt) { %><p class="field-error"><%= errors.startAt %></p><% } %>
+  </div>
+  <div>
+    <label for="endAt">Ends (America/Chicago)</label>
+    <input id="endAt" name="endAt" type="datetime-local" value="<%= toLocalInput(event?.endAt) %>" required>
+    <% if (errors.endAt) { %><p class="field-error"><%= errors.endAt %></p><% } %>
+  </div>
+  <div>
+    <label for="contactEmail">Contact email <span class="muted">(optional)</span></label>
+    <input id="contactEmail" name="contactEmail" type="email" value="<%= event?.contactEmail ?? '' %>">
+  </div>
+  <div class="checkbox-row">
+    <input type="checkbox" id="isPublic" name="isPublic" <%= event && event.isPublic === false ? '' : 'checked' %>>
+    <label for="isPublic">List on the public events page when published</label>
+  </div>
+  <p><button class="btn" type="submit"><%= event ? 'Save changes' : 'Create draft' %></button></p>
+</form>
+<%- include('../partials/footer') %>

@@ -1,0 +1,8 @@
+# Local runtime state
+node_modules/
+.data/
+.env
+*.log
+
+# direnv
+.direnv/

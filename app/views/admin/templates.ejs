@@ -1,0 +1,33 @@
+<%- include('../partials/header') %>
+<h1>Email templates</h1>
+<p>Placeholders: <code>{{first_name}}</code>, <code>{{event_title}}</code>,
+   <code>{{shift_title}}</code>, <code>{{shift_start}}</code>,
+   <code>{{org_name}}</code>, <code>{{signin_url}}</code>, <code>{{verify_url}}</code>.</p>
+
+<nav aria-label="Templates">
+  <% for (const [name, t] of Object.entries(templates)) { %>
+    <a class="btn small <%= name === selected ? '' : 'secondary' %>" href="/admin/templates?name=<%= name %>"><%= name.replace(/_/g, ' ') %></a>
+  <% } %>
+</nav>
+
+<% const t = templates[selected]; %>
+<h2><%= selected.replace(/_/g, ' ') %></h2>
+<form class="stack" method="post" action="/admin/templates/<%= selected %>">
+  <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+  <div>
+    <label for="subject">Subject</label>
+    <input id="subject" name="subject" value="<%= t.subject %>" required>
+  </div>
+  <div>
+    <label for="text">Body (plain text)</label>
+    <textarea id="text" name="text" rows="12" required><%= t.text %></textarea>
+  </div>
+  <div class="btn-row">
+    <button class="btn" type="submit">Save template</button>
+  </div>
+</form>
+<form method="post" action="/admin/templates/<%= selected %>/reset">
+  <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+  <button class="btn small secondary" type="submit">Reset to default</button>
+</form>
+<%- include('../partials/footer') %>

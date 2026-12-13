@@ -1,0 +1,31 @@
+<%- include('../partials/header') %>
+<h1>Events</h1>
+<p><a class="btn" href="/coordinator/events/new">New event</a></p>
+
+<% if (!events.length) { %>
+  <div class="card"><p>No events yet. Create one — it stays a draft until you publish it.</p></div>
+<% } %>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th scope="col">Title</th><th scope="col">Starts</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+  <tbody>
+    <% for (const e of events) { %>
+      <tr>
+        <td><a href="/coordinator/events/<%= e.eventId %>"><%= e.title %></a></td>
+        <td><%= fmtDateTime(e.startAt) %></td>
+        <td><span class="badge <%= e.status %>"><%= e.status %></span></td>
+        <td>
+          <a class="btn small secondary" href="/coordinator/events/<%= e.eventId %>/edit">Edit</a>
+          <% if (e.status !== 'published') { %>
+            <a class="btn small" href="/coordinator/events/<%= e.eventId %>">Publish</a>
+          <% } else { %>
+            <a class="btn small secondary" href="/coordinator/events/<%= e.eventId %>">Manage</a>
+          <% } %>
+        </td>
+      </tr>
+    <% } %>
+  </tbody>
+</table>
+</div>
+<%- include('../partials/footer') %>

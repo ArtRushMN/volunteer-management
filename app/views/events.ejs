@@ -1,0 +1,25 @@
+<%- include('partials/header') %>
+<h1>Upcoming events</h1>
+<p>Find a shift that fits. You will sign in with a one-time email link — no password needed.</p>
+
+<% if (!events.length) { %>
+  <div class="card"><p>No upcoming events are posted right now. Check back soon or
+     <a href="/volunteer/apply">apply to volunteer</a> so we can tell you first.</p></div>
+<% } %>
+
+<% for (const e of events) { %>
+  <div class="card">
+    <h2><a href="/events/<%= e.eventId %>"><%= e.title %></a></h2>
+    <p class="muted"><%= fmtDateTime ? fmtDateTime(e.startAt) : e.startAt %><% if (e.location) { %> · <%= e.location %><% } %></p>
+    <% if (e.description) { %><p><%= e.description %></p><% } %>
+    <p><a class="btn small" href="/events/<%= e.eventId %>">View &amp; sign up</a></p>
+  </div>
+<% } %>
+
+<% if (past && past.length) { %>
+  <h2>Past events</h2>
+  <% for (const e of past) { %>
+    <p class="muted"><%= fmtDateTime ? fmtDateTime(e.startAt) : e.startAt %> — <%= e.title %></p>
+  <% } %>
+<% } %>
+<%- include('partials/footer') %>

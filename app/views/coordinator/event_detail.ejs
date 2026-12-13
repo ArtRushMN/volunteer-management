@@ -1,0 +1,84 @@
+<%- include('../partials/header') %>
+<h1><%= event.title %></h1>
+<p>
+  <span class="badge <%= event.status %>"><%= event.status %></span>
+  <span class="muted"><%= fmtDateTime(event.startAt) %><% if (event.location) { %> · <%= event.location %><% } %></span>
+</p>
+
+<div class="btn-row">
+  <a class="btn secondary" href="/coordinator/events/<%= event.eventId %>/edit">Edit event</a>
+  <% if (event.status === 'published') { %>
+    <form class="inline" method="post" action="/coordinator/events/<%= event.eventId %>/unpublish">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <button class="btn secondary" type="submit">Unpublish (back to draft)</button>
+    </form>
+  <% } else { %>
+    <form class="inline" method="post" action="/coordinator/events/<%= event.eventId %>/publish">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <button class="btn" type="submit">Publish</button>
+    </form>
+  <% } %>
+  <% if (event.status === 'published') { %>
+    <a class="btn secondary" href="/events/<%= event.eventId %>" target="_blank" rel="noopener">Preview public page</a>
+  <% } %>
+</div>
+
+<h2>Shifts</h2>
+<% if (!shifts.length) { %><p class="notice">No shifts yet. Add one below, then publish.</p><% } %>
+
+<% for (const s of shifts) { %>
+  <% const c = counts.get(s.shiftId) ?? { confirmed: 0, waitlisted: 0 }; %>
+  <div class="card">
+    <h3><%= s.title %></h3>
+    <p class="muted"><%= fmtDateTime(s.startAt) %> · capacity <%= s.capacity %></p>
+    <p>
+      <span class="badge confirmed"><%= c.confirmed %> confirmed</span>
+      <span class="badge waitlisted"><%= c.waitlisted %> waitlisted</span>
+    </p>
+    <div class="btn-row">
+      <a class="btn small" href="/coordinator/shifts/<%= s.shiftId %>/roster">Roster &amp; check-in</a>
+      <a class="btn small secondary" href="/coordinator/shifts/<%= s.shiftId %>/assign">Assign volunteer</a>
+    </div>
+    <details>
+      <summary>Edit shift</summary>
+      <form class="stack" method="post" action="/coordinator/shifts/<%= s.shiftId %>/update">
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <div><label for="title-<%= s.shiftId %>">Title</label>
+          <input id="title-<%= s.shiftId %>" name="title" value="<%= s.title %>" required></div>
+        <div><label for="start-<%= s.shiftId %>">Starts</label>
+          <input id="start-<%= s.shiftId %>" name="startAt" type="datetime-local" value="<%= toLocalInput(s.startAt) %>" required></div>
+        <div><label for="end-<%= s.shiftId %>">Ends</label>
+          <input id="end-<%= s.shiftId %>" name="endAt" type="datetime-local" value="<%= toLocalInput(s.endAt) %>" required></div>
+        <div><label for="cap-<%= s.shiftId %>">Capacity</label>
+          <input id="cap-<%= s.shiftId %>" name="capacity" type="number" min="1" value="<%= s.capacity %>" required></div>
+        <div><label for="notes-<%= s.shiftId %>">Notes <span class="muted">(optional)</span></label>
+          <input id="notes-<%= s.shiftId %>" name="notes" value="<%= s.notes ?? '' %>"></div>
+        <div class="checkbox-row">
+          <input type="checkbox" id="open-<%= s.shiftId %>" name="openToPublic" <%= s.openToPublic ? 'checked' : '' %>>
+          <label for="open-<%= s.shiftId %>">Open to public signups</label>
+        </div>
+        <div class="btn-row">
+          <button class="btn small" type="submit">Save shift</button>
+        </div>
+      </form>
+      <form method="post" action="/coordinator/shifts/<%= s.shiftId %>/delete">
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <button class="btn small danger" type="submit">Delete shift</button>
+        <span class="field-note">Removes the shift; shifts with confirmed volunteers must be cleared first.</span>
+      </form>
+    </details>
+  </div>
+<% } %>
+
+<h2>Add a shift</h2>
+<form class="stack" method="post" action="/coordinator/events/<%= event.eventId %>/shifts">
+  <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+  <div><label for="new-title">Title</label><input id="new-title" name="title" placeholder="Setup crew" required></div>
+  <div><label for="new-start">Starts</label><input id="new-start" name="startAt" type="datetime-local" required></div>
+  <div><label for="new-end">Ends</label><input id="new-end" name="endAt" type="datetime-local" required></div>
+  <div><label for="new-cap">Capacity</label><input id="new-cap" name="capacity" type="number" min="1" value="4" required></div>
+  <div><label for="new-notes">Notes <span class="muted">(optional)</span></label><input id="new-notes" name="notes"></div>
+  <div class="checkbox-row"><input type="checkbox" id="new-open" name="openToPublic" checked><label for="new-open">Open to public signups</label></div>
+  <p><button class="btn" type="submit">Add shift</button></p>
+</form>
+<%- include('../partials/footer') %>

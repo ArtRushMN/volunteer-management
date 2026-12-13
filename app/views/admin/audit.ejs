@@ -1,0 +1,38 @@
+<%- include('../partials/header') %>
+<h1>Audit log</h1>
+<form class="stack" method="get" action="/admin/audit">
+  <div class="btn-row">
+    <div>
+      <label for="actor">Actor (person id)</label>
+      <input id="actor" name="actor" value="<%= actor %>">
+    </div>
+    <div>
+      <label for="from">From (YYYY-MM-DD)</label>
+      <input id="from" name="from" value="<%= from %>" placeholder="2026-01-01">
+    </div>
+    <div>
+      <label for="to">To (YYYY-MM-DD)</label>
+      <input id="to" name="to" value="<%= to %>" placeholder="2026-12-31">
+    </div>
+    <button class="btn" type="submit">Filter</button>
+  </div>
+</form>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th scope="col">When</th><th scope="col">Actor</th><th scope="col">Action</th><th scope="col">Target</th><th scope="col">Change</th></tr></thead>
+  <tbody>
+    <% for (const e of entries.slice(0, 200)) { %>
+      <tr>
+        <td class="mono"><%= fmtDateTime(e.createdAt) %></td>
+        <td class="mono"><%= e.actorId %></td>
+        <td><%= e.action %></td>
+        <td class="mono"><%= e.targetType %> <span class="muted"><%= (e.targetId ?? '').slice(0, 12) %></span></td>
+        <td class="mono muted"><%= e.after ?? '' %></td>
+      </tr>
+    <% } %>
+    <% if (!entries.length) { %><tr><td colspan="5" class="muted">No matching audit events.</td></tr><% } %>
+  </tbody>
+</table>
+</div>
+<%- include('../partials/footer') %>
